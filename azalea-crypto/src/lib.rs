@@ -9,6 +9,7 @@ use aes::{
     cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit, inout::InOutBuf},
 };
 use rand::{TryRng, rngs::SysRng};
+use rsa::{Pkcs1v15Encrypt, RsaPublicKey, pkcs8::DecodePublicKey};
 use sha1::{Digest, Sha1};
 
 #[cfg(feature = "signing")]
@@ -60,17 +61,17 @@ pub struct EncryptResult {
 }
 
 pub fn encrypt(public_key: &[u8], challenge: &[u8]) -> Result<EncryptResult, String> {
-    // On receipt of a Encryption Request from the server, the client will
-    // generate a random 16-byte shared secret, to be used with the AES/CFB8
-    // stream cipher.
+    // Minecraft sends an X.509 SubjectPublicKeyInfo and requires PKCS#1 v1.5
+    // encryption of the shared secret and challenge as separate messages.
+    let key = RsaPublicKey::from_public_key_der(public_key).map_err(|err| err.to_string())?;
     let secret_key = generate_secret_key();
-    // let hash = hex_digest(&digest_data(server_id.as_bytes(), public_key,
-    // &secret_key));
-
-    // this.keybytes = Crypt.encryptUsingKey(publicKey, secretKey.getEncoded());
-    // this.challenge = Crypt.encryptUsingKey(publicKey, arrby);
-    let encrypted_public_key: Vec<u8> = rsa_public_encrypt_pkcs1::encrypt(public_key, &secret_key)?;
-    let encrypted_challenge: Vec<u8> = rsa_public_encrypt_pkcs1::encrypt(public_key, challenge)?;
+    let mut rng = rand::rng();
+    let encrypted_public_key = key
+        .encrypt(&mut rng, Pkcs1v15Encrypt, &secret_key)
+        .map_err(|err| err.to_string())?;
+    let encrypted_challenge = key
+        .encrypt(&mut rng, Pkcs1v15Encrypt, challenge)
+        .map_err(|err| err.to_string())?;
 
     Ok(EncryptResult {
         secret_key,
@@ -103,6 +104,30 @@ pub fn decrypt_packet(cipher: &mut Aes128CfbDec, packet: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_encryption_preserves_both_messages() {
+        use rsa::{RsaPrivateKey, pkcs8::EncodePublicKey};
+
+        let server = RsaPrivateKey::new(&mut rand::rng(), 1024).unwrap();
+        let der = server.to_public_key().to_public_key_der().unwrap();
+        let challenge = [0, 1, 2, 255];
+        let result = encrypt(der.as_bytes(), &challenge).unwrap();
+        assert_eq!(
+            server
+                .decrypt(Pkcs1v15Encrypt, &result.encrypted_public_key)
+                .unwrap(),
+            result.secret_key
+        );
+        assert_eq!(
+            server
+                .decrypt(Pkcs1v15Encrypt, &result.encrypted_challenge)
+                .unwrap(),
+            challenge
+        );
+        assert!(encrypt(der.as_bytes(), &[0; 128]).is_err());
+        assert!(encrypt(&der.as_bytes()[..8], &challenge).is_err());
+    }
 
     #[test]
     fn test_generate_secret_key() {
