@@ -1,8 +1,8 @@
 use base64::Engine;
-use chrono::{DateTime, Utc};
 use rsa::{RsaPrivateKey, pkcs8::DecodePrivateKey};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de::Error as _};
 use thiserror::Error;
+use time::UtcDateTime;
 use tracing::trace;
 
 #[derive(Debug, Error)]
@@ -29,8 +29,8 @@ pub async fn fetch_certificates(
         .await?;
     trace!("{:?}", res);
 
-    // using RsaPrivateKey::from_pkcs8_pem gives an error with decoding base64 so we
-    // just decode it ourselves
+    // using RsaPrivateKey::from_pkcs8_pem gives an error with decoding base64
+    // so we just decode it ourselves
 
     // remove the first and last lines of the private key
     let private_key_pem_base64 = res
@@ -87,8 +87,8 @@ pub struct Certificates {
     pub signature_v1: Vec<u8>,
     pub signature_v2: Vec<u8>,
 
-    pub expires_at: DateTime<Utc>,
-    pub refresh_after: DateTime<Utc>,
+    pub expires_at: UtcDateTime,
+    pub refresh_after: UtcDateTime,
 }
 
 #[derive(Debug, Deserialize)]
@@ -105,12 +105,17 @@ pub struct CertificatesResponse {
     pub public_key_signature_v2: String,
 
     /// Date like `2022-04-30T00:11:32.174783069Z`
-    #[serde(rename = "expiresAt")]
-    pub expires_at: DateTime<Utc>,
+    #[serde(rename = "expiresAt", deserialize_with = "deserialize_expiry")]
+    pub expires_at: UtcDateTime,
 
     /// Date like `2022-04-29T16:11:32.174783069Z`
-    #[serde(rename = "refreshedAfter")]
-    pub refreshed_after: DateTime<Utc>,
+    #[serde(rename = "refreshedAfter", deserialize_with = "deserialize_expiry")]
+    pub refreshed_after: UtcDateTime,
+}
+
+fn deserialize_expiry<'de, D: Deserializer<'de>>(deserializer: D) -> Result<UtcDateTime, D::Error> {
+    let value = String::deserialize(deserializer)?;
+    crate::auth::parse_expiry(&value).map_err(D::Error::custom)
 }
 
 #[derive(Debug, Deserialize)]
@@ -126,4 +131,26 @@ pub struct KeyPairResponse {
     /// -----END RSA PUBLIC KEY-----
     #[serde(rename = "publicKey")]
     pub public_key: String,
+}
+
+#[test]
+fn certificate_response_validates_both_utc_timestamps() {
+    let response = serde_json::json!({
+        "keyPair": {"privateKey": "", "publicKey": ""},
+        "publicKeySignature": "", "publicKeySignatureV2": "",
+        "expiresAt": "2022-04-30T05:41:32.174783069+05:30",
+        "refreshedAfter": "2022-04-29T12:11:32.174783069-04:00"
+    });
+    let certs: CertificatesResponse = serde_json::from_value(response.clone()).unwrap();
+    assert_eq!(certs.expires_at.nanosecond(), 174_783_069);
+    assert_eq!(certs.expires_at.hour(), 0);
+    assert_eq!(
+        certs.expires_at - certs.refreshed_after,
+        time::Duration::hours(8)
+    );
+    for field in ["expiresAt", "refreshedAfter"] {
+        let mut invalid = response.clone();
+        invalid[field] = serde_json::json!("2022-04-30T00:11:32");
+        assert!(serde_json::from_value::<CertificatesResponse>(invalid).is_err());
+    }
 }

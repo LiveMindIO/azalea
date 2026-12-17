@@ -10,7 +10,6 @@ repository.workspace = true
 azalea-buf.workspace = true
 azalea-crypto.workspace = true
 base64.workspace = true
-chrono = { workspace = true, features = ["serde"] }
 indexmap.workspace = true
 reqwest = { workspace = true, optional = true, default-features = false, features = [
     "json",
@@ -21,6 +20,7 @@ rsa.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 thiserror.workspace = true
+time = { workspace = true, features = ["parsing"] }
 tokio = { workspace = true, features = ["fs"] }
 tracing.workspace = true
 uuid = { workspace = true, features = ["serde", "v3"] }

@@ -8,7 +8,7 @@ use azalea_protocol::packets::game::{
 use bevy_app::prelude::*;
 use bevy_ecs::prelude::*;
 use bevy_tasks::{IoTaskPool, Task, futures_lite::future};
-use chrono::Utc;
+use time::UtcDateTime;
 use tracing::{debug, error};
 use uuid::Uuid;
 
@@ -110,14 +110,15 @@ pub fn request_certs_if_needed(
 
         let certs = account.certs();
         let should_refresh = if let Some(certs) = certs {
-            // certs were already requested and we're waiting for them to refresh
+            // certs were already requested and we're waiting for them to
+            // refresh
 
-            // but maybe they weren't sent yet, in which case we still want to send the
-            // certs
+            // but maybe they weren't sent yet, in which case we still want to
+            // send the certs
             if chat_signing_session.is_none() {
                 true
             } else {
-                Utc::now() > certs.expires_at
+                certificate_expired(certs.expires_at, UtcDateTime::now())
             }
         } else {
             true
@@ -136,6 +137,14 @@ pub fn request_certs_if_needed(
                 .remove::<OnlyRefreshCertsAfter>();
         }
     }
+}
+
+fn certificate_expired(expiry: UtcDateTime, now: UtcDateTime) -> bool {
+    now > expiry
+}
+
+fn certificate_millis(expiry: UtcDateTime) -> u64 {
+    (expiry.unix_timestamp_nanos() / 1_000_000) as u64
 }
 
 /// A component that's present on players that should send their chat signing
@@ -159,7 +168,7 @@ pub fn handle_queued_certs_to_send(
         let chat_session = RemoteChatSessionData {
             session_id,
             profile_public_key: ProfilePublicKeyData {
-                expires_at: certs.expires_at.timestamp_millis() as u64,
+                expires_at: certificate_millis(certs.expires_at),
                 key: certs.public_key_der.clone(),
                 key_signature: certs.signature_v2.clone(),
             },
@@ -179,4 +188,15 @@ pub fn handle_queued_certs_to_send(
                 messages_sent: 0,
             });
     }
+}
+
+#[test]
+fn certificate_expiry_preserves_precision_until_wire_encoding() {
+    let expiry = UtcDateTime::from_unix_timestamp_nanos(1_650_000_000_174_999_999).unwrap();
+    let tick = time::Duration::nanoseconds(1);
+    assert!(!certificate_expired(expiry, expiry - tick));
+    assert!(!certificate_expired(expiry, expiry));
+    assert!(certificate_expired(expiry, expiry + tick));
+    assert_eq!(certificate_millis(expiry), 1_650_000_000_174);
+    assert_eq!(certificate_millis(expiry + tick), 1_650_000_000_175);
 }

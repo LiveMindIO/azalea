@@ -46,6 +46,7 @@ use azalea_protocol::{
 };
 use futures::FutureExt;
 use parking_lot::Mutex;
+use time::UtcDateTime;
 use tokio::{
     fs::File,
     io::AsyncWriteExt,
@@ -75,6 +76,20 @@ const PROXY_PLAYERS: Players = Players {
     sample: Vec::new(),
 };
 const PROXY_SECURE_CHAT: Option<bool> = Some(false);
+
+fn log_timestamp(timestamp: UtcDateTime) -> String {
+    let (hour, minute, second, nanos) = timestamp.time().as_hms_nano();
+    let date = timestamp.date();
+    let prefix = format!("{date} {hour:02}:{minute:02}:{second:02}");
+    // Keep the packet log's whole, millisecond, microsecond or nanosecond
+    // precision.
+    match nanos {
+        0 => format!("{prefix} UTC"),
+        n if n.is_multiple_of(1_000_000) => format!("{prefix}.{:03} UTC", n / 1_000_000),
+        n if n.is_multiple_of(1_000) => format!("{prefix}.{:06} UTC", n / 1_000),
+        n => format!("{prefix}.{n:09} UTC"),
+    }
+}
 
 #[tokio::main]
 async fn main() -> eyre::Result<()> {
@@ -362,7 +377,7 @@ async fn proxy_conn(
             );
 
             if let Ok(decoded_packet) = decoded_packet {
-                let timestamp = chrono::Utc::now();
+                let timestamp = log_timestamp(UtcDateTime::now());
                 let _ = serverbound_parsed_txt
                     .write_all(format!("{timestamp} {:?}\n", decoded_packet).as_bytes())
                     .await;
@@ -400,7 +415,7 @@ async fn proxy_conn(
             );
 
             if let Ok(decoded_packet) = decoded_packet {
-                let timestamp = chrono::Utc::now();
+                let timestamp = log_timestamp(UtcDateTime::now());
                 let _ = clientbound_parsed_txt
                     .write_all(format!("{timestamp} {decoded_packet:?}\n").as_bytes())
                     .await;
@@ -526,5 +541,22 @@ impl Account {
             Account::Microsoft { access_token, .. } => Some(access_token.lock().to_owned()),
             Account::Offline { .. } => None,
         }
+    }
+}
+
+#[test]
+fn packet_log_keeps_utc_and_fraction_widths() {
+    for (nanos, fraction) in [
+        (0, ""),
+        (10_000_000, ".010"),
+        (10_000, ".000010"),
+        (10, ".000000010"),
+    ] {
+        let timestamp =
+            UtcDateTime::from_unix_timestamp_nanos(1_608_580_328_000_000_000 + nanos).unwrap();
+        assert_eq!(
+            log_timestamp(timestamp),
+            format!("2020-12-21 19:52:08{fraction} UTC")
+        );
     }
 }

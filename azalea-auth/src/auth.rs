@@ -6,10 +6,10 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use thiserror::Error;
+use time::{OffsetDateTime, UtcDateTime, UtcOffset, format_description::well_known::Rfc3339};
 use tokio::time::sleep;
 use tracing::{error, trace};
 use uuid::Uuid;
@@ -466,6 +466,24 @@ pub enum XboxLiveAuthError {
     InvalidExpiryDate(String),
 }
 
+pub(crate) fn parse_expiry(value: &str) -> Result<UtcDateTime, String> {
+    // The time parser accepts any byte between the date and time.
+    if !matches!(value.as_bytes().get(10), Some(b'T' | b't' | b' ')) {
+        return Err(format!("{value}: invalid date/time separator"));
+    }
+    let timestamp = OffsetDateTime::parse(value, &Rfc3339).map_err(|e| format!("{value}: {e}"))?;
+    timestamp
+        .checked_to_offset(UtcOffset::UTC)
+        .filter(|t| t.unix_timestamp() >= 0)
+        .map(|t| t.to_utc())
+        .ok_or_else(|| format!("{value}: expiry outside supported range"))
+}
+
+fn xbox_expiry_seconds(value: &str) -> Result<u64, XboxLiveAuthError> {
+    let expiry = parse_expiry(value).map_err(XboxLiveAuthError::InvalidExpiryDate)?;
+    Ok(expiry.unix_timestamp() as u64)
+}
+
 async fn auth_with_xbox_live(
     client: &reqwest::Client,
     access_token: &str,
@@ -497,11 +515,7 @@ async fn auth_with_xbox_live(
         .await?;
     trace!("Xbox Live auth response: {:?}", res);
 
-    // not_after looks like 2020-12-21T19:52:08.4463796Z
-    let expires_at = DateTime::parse_from_rfc3339(&res.not_after)
-        .map_err(|e| XboxLiveAuthError::InvalidExpiryDate(format!("{}: {e}", res.not_after)))?
-        .with_timezone(&Utc)
-        .timestamp() as u64;
+    let expires_at = xbox_expiry_seconds(&res.not_after)?;
     Ok(ExpiringValue {
         data: XboxLiveAuth {
             token: res.token,
@@ -617,4 +631,38 @@ pub async fn get_profile(
     trace!("{:?}", res);
 
     Ok(res)
+}
+
+#[test]
+fn xbox_expiry_uses_whole_utc_seconds() {
+    for value in [
+        "2020-12-21T19:52:08.4463796Z",
+        "2020-12-22T01:22:08.999999999+05:30",
+        "2020-12-21T15:52:08-04:00",
+    ] {
+        assert_eq!(xbox_expiry_seconds(value).unwrap(), 1_608_580_328);
+    }
+    assert_eq!(xbox_expiry_seconds("1970-01-01T00:00:00Z").unwrap(), 0);
+}
+
+#[test]
+fn xbox_rejects_invalid_expiry() {
+    for value in [
+        "1969-12-31T23:59:59.999999999Z",
+        "2024-02-30T00:00:00Z",
+        "2024-02-01X00:00:00Z",
+        "2024-02-01T00:00:00",
+        "2024-02-01T00:00:00.Z",
+        "2024-02-01T00:00:00+24:00",
+        "2024-02-01T00:00:00Zjunk",
+        "9999-12-31T23:59:59-01:00",
+    ] {
+        assert!(
+            matches!(
+                xbox_expiry_seconds(value),
+                Err(XboxLiveAuthError::InvalidExpiryDate(_))
+            ),
+            "{value}"
+        );
+    }
 }
