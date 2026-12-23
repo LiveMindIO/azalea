@@ -38,7 +38,8 @@ pub struct PathfinderDebugParticles;
 pub fn debug_render_path_with_particles(
     mut query: Query<(Entity, &ExecutingPath, &WorldHolder), With<PathfinderDebugParticles>>,
     // chat_events is Option because the tests don't have SendChatEvent
-    // and we have to use ResMut<Messages> because bevy doesn't support Option<MessageWriter>
+    // and we have to use ResMut<Messages> because bevy doesn't support
+    // Option<MessageWriter>
     chat_events: Option<ResMut<Messages<SendChatEvent>>>,
     mut tick_count: Local<usize>,
 ) {
@@ -72,8 +73,8 @@ pub fn debug_render_path_with_particles(
             let above_target_block_state = chunks
                 .get_block_state(movement.target.up(1))
                 .unwrap_or_default();
-            // this isn't foolproof, there might be another block that could be mined
-            // depending on the move, but it's good enough for debugging
+            // this isn't foolproof, there might be another block that could be
+            // mined depending on the move, but it's good enough for debugging
             // purposes
             let is_mining = should_mine_block_state(target_block_state)
                 || should_mine_block_state(above_target_block_state);

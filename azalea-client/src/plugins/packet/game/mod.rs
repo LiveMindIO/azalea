@@ -3,7 +3,6 @@ mod events;
 use std::{collections::HashSet, sync::Arc};
 
 use azalea_core::{
-    delta::PositionDelta8,
     entity_id::MinecraftEntityId,
     game_type::GameMode,
     position::{ChunkPos, Vec3},
@@ -18,11 +17,11 @@ use azalea_entity::{
     metadata::{Health, apply_metadata},
 };
 use azalea_inventory::ItemStack;
-use azalea_protocol::{
-    common::movements::MoveFlags,
-    packets::{
-        ConnectionProtocol,
-        game::{c_move_entity_pos_rot::CompactLookDirection, *},
+use azalea_protocol::packets::{
+    ConnectionProtocol,
+    game::{
+        c_move_entity_pos_rot::{CompactLookDirection, VecDelta},
+        *,
     },
 };
 use azalea_registry::builtin::EntityKind;
@@ -57,7 +56,8 @@ use crate::{
 pub fn process_packet(ecs: &mut World, player: Entity, packet: &ClientboundGamePacket) {
     let mut handler = GamePacketHandler { player, ecs };
 
-    // the order of these doesn't matter, that's decided by the protocol library
+    // the order of these doesn't matter, packet ids are chosen by the protocol
+    // library
     declare_packet_handlers!(
         ClientboundGamePacket,
         packet,
@@ -204,6 +204,9 @@ pub fn process_packet(ecs: &mut World, player: Entity, packet: &ClientboundGameP
             game_test_highlight_pos,
             low_disk_space_warning,
             game_rule_values,
+            post_effects,
+            swing_animation,
+            add_transient_block,
         ]
     );
 }
@@ -292,8 +295,8 @@ impl GamePacketHandler<'_> {
                     azalea_world::chunk::calculate_chunk_storage_range(
                         client_information.view_distance.into(),
                     ),
-                    // this argument makes it so other clients don't update this player entity in a
-                    // shared world
+                    // this argument makes it so other clients don't update this
+                    // player entity in a shared world
                     Some(self.player),
                 );
                 {
@@ -457,16 +460,14 @@ impl GamePacketHandler<'_> {
             // send the relevant packets
             commands.trigger(SendGamePacketEvent::new(
                 self.player,
-                ServerboundAcceptTeleportation { id: p.id },
-            ));
-            commands.trigger(SendGamePacketEvent::new(
-                self.player,
-                ServerboundMovePlayerPosRot {
-                    pos: **position,
-                    look_direction: *direction,
-                    flags: MoveFlags::default(),
+                ServerboundAcceptTeleportation {
+                    id: p.id,
+                    position: **position,
+                    direction: *direction,
                 },
             ));
+
+            // TODO: stopDestroyBlock is called here
         });
     }
 
@@ -622,8 +623,7 @@ impl GamePacketHandler<'_> {
                     // entity already exists
                     let Ok(mut loaded_by) = loaded_by_query.get_mut(ecs_entity) else {
                         // LoadedBy for this entity isn't in the ecs! figure out
-                        // what went wrong and print an
-                        // error
+                        // what went wrong and print an error
 
                         let entity_in_ecs = entity_query.get(ecs_entity).is_ok();
 
@@ -670,9 +670,8 @@ impl GamePacketHandler<'_> {
                 // add the GameProfileComponent if the uuid is in the tab list
                 if let Some(tab_list) = tab_list {
                     // (technically this makes it possible for non-player
-                    // entities to have
-                    // GameProfileComponents but the server would have to be
-                    // doing something really weird)
+                    // entities to have GameProfileComponents but the server
+                    // would have to be doing something really weird)
                     if let Some(player_info) = tab_list.get(&p.uuid) {
                         spawned.insert(GameProfileComponent(player_info.profile.clone()));
                     }
@@ -689,8 +688,9 @@ impl GamePacketHandler<'_> {
         as_system::<(
             Commands,
             Query<(&EntityIdIndex, &WorldHolder)>,
-            // this is a separate query since it's applied on the entity id that's being updated
-            // instead of the player that received the packet
+            // this is a separate query since it's applied on the entity id
+            // that's being updated instead of the player that received the
+            // packet
             Query<&EntityKindComponent>,
         )>(self.ecs, |(mut commands, query, entity_kind_query)| {
             let (entity_id_index, world_holder) = query.get(self.player).unwrap();
@@ -715,7 +715,7 @@ impl GamePacketHandler<'_> {
             };
             let entity_kind = **entity_kind;
 
-            debug!("Got set entity data packet {p:?} for entity of kind {entity_kind:?}");
+            debug!("Got set entity data packet {p:?} for entity {entity} of kind {entity_kind:?}");
 
             let packed_items = p.packed_items.clone().to_vec();
 
@@ -767,8 +767,7 @@ impl GamePacketHandler<'_> {
 
     pub fn set_entity_motion(&mut self, p: &ClientboundSetEntityMotion) {
         // vanilla servers use this packet for knockback, but note that the
-        // Explode packet is also sometimes used by servers for
-        // knockback
+        // Explode packet is also sometimes used by servers for knockback
 
         as_system::<(
             Commands,
@@ -779,9 +778,9 @@ impl GamePacketHandler<'_> {
 
             let Some(entity) = entity_id_index.get_by_minecraft_entity(p.id) else {
                 // note that this log (and some other ones like the one in
-                // RemoveEntities) sometimes happens when
-                // killing mobs. it seems to be a vanilla bug, which is
-                // why it's a debug log instead of a warning
+                // RemoveEntities) sometimes happens when killing mobs. it seems
+                // to be a vanilla bug, which is why it's a debug log instead of
+                // a warning
                 debug!(
                     "Got set entity motion packet for unknown entity id {}",
                     p.id
@@ -908,9 +907,9 @@ impl GamePacketHandler<'_> {
                     commands,
                     MoveEntity {
                         entity_id: p.entity_id,
-                        delta: Some(p.delta),
+                        delta: Some(p.delta.clone()),
                         look_direction: None,
-                        on_ground: p.on_ground,
+                        on_ground: p.properties.on_ground(),
                     },
                     player_query,
                     entity_query,
@@ -933,9 +932,9 @@ impl GamePacketHandler<'_> {
                     commands,
                     MoveEntity {
                         entity_id: p.entity_id,
-                        delta: Some(p.delta),
+                        delta: Some(p.delta.clone()),
                         look_direction: Some(p.look_direction),
-                        on_ground: p.on_ground,
+                        on_ground: p.properties.on_ground(),
                     },
                     player_query,
                     entity_query,
@@ -1011,12 +1010,11 @@ impl GamePacketHandler<'_> {
                     };
 
                     // the `remove_despawned_entities_from_indexes` system will
-                    // despawn the entity if it's not loaded
-                    // by anything anymore
+                    // despawn the entity if it's not loaded by anything anymore
 
                     // also we can't just ecs.despawn because if we're in a
-                    // swarm then the entity might still be
-                    // loaded by another client
+                    // swarm then the entity might still be loaded by another
+                    // client
 
                     loaded_by.remove(&self.player);
                 }
@@ -1575,9 +1573,9 @@ impl GamePacketHandler<'_> {
                     return;
                 };
 
-                let new_position = p.values.pos;
+                let new_position = p.position.end_position();
                 let new_on_ground = p.on_ground;
-                let new_look_direction = p.values.look_direction;
+                let new_look_direction = p.look_direction;
 
                 if !should_apply_entity_update(
                     &mut commands,
@@ -1752,11 +1750,21 @@ impl GamePacketHandler<'_> {
     pub fn game_rule_values(&mut self, p: &ClientboundGameRuleValues) {
         debug!("Got game rule values packet {p:?}");
     }
+
+    pub fn post_effects(&mut self, p: &ClientboundPostEffects) {
+        debug!("Got post effects packet {p:?}");
+    }
+    pub fn swing_animation(&mut self, p: &ClientboundSwingAnimation) {
+        debug!("Got swing animation packet {p:?}");
+    }
+    pub fn add_transient_block(&mut self, p: &ClientboundAddTransientBlock) {
+        debug!("Got add transient block packet {p:?}");
+    }
 }
 
 struct MoveEntity {
     pub entity_id: MinecraftEntityId,
-    pub delta: Option<PositionDelta8>,
+    pub delta: Option<VecDelta>,
     pub look_direction: Option<CompactLookDirection>,
     pub on_ground: bool,
 }
@@ -1798,7 +1806,7 @@ fn move_entity(
     }
 
     if let Some(new_delta) = p.delta {
-        let new_position = physics.vec_delta_codec.decode(&new_delta);
+        let new_position = new_delta.decode(&physics.vec_delta_codec).end_position();
         physics.vec_delta_codec.set_base(new_position);
 
         if new_position != **position {

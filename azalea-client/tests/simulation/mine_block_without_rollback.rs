@@ -19,8 +19,8 @@ fn test_mine_block_without_rollback() {
     let pos = BlockPos::new(1, 2, 3);
     simulation.receive_packet(ClientboundBlockUpdate {
         pos,
-        // tnt is used for this test because it's insta-mineable so we don't have to waste ticks
-        // waiting
+        // tnt is used for this test because it's insta-mineable so we don't
+        // have to waste ticks waiting
         block_state: BlockKind::Tnt.into(),
     });
     simulation.tick();
@@ -34,8 +34,8 @@ fn test_mine_block_without_rollback() {
     simulation.tick();
     assert_eq!(simulation.get_block_state(pos), Some(BlockKind::Air.into()));
 
-    // server acknowledged our change by sending a BlockUpdate + BlockChangedAck, so
-    // no rollback
+    // server acknowledged our change by sending a BlockUpdate +
+    // BlockChangedAck, so no rollback
     simulation.receive_packet(ClientboundBlockUpdate {
         pos,
         block_state: BlockKind::Air.into(),

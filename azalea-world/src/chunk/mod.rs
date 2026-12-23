@@ -190,14 +190,14 @@ impl AzBuf for Section {
         // TODO: ^ this comment was written ages ago. needs more investigation.
         // assert!(
         //     block_count <= 16 * 16 * 16,
-        //     "A section has more blocks than what should be possible. This is a bug!"
-        // );
+        //     "A section has more blocks than what should be possible. This is
+        // a bug!" );
 
         let states = PalettedContainer::<BlockState>::read(buf)?;
 
         for i in 0..states.storage.size() {
             if !BlockState::is_valid_state(states.storage.get(i) as BlockStateIntegerRepr) {
-                return Err(BufReadError::Custom(format!(
+                return Err(BufReadError::custom(format!(
                     "Invalid block state {} (index {i}) found in section.",
                     states.storage.get(i)
                 )));

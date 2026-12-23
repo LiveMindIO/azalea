@@ -10,13 +10,13 @@ pub mod items;
 /// A set of registry items.
 #[derive(Clone, Debug)]
 pub struct RegistryTag<R: Registry + 'static> {
-    // yes, this *could* be a Box<[R]>, but there are cases in which the user may want to cheaply
-    // mutate this.
-    // yes, it could also be a [R; N] using a const generic, but that makes RegistryTag annoying if
-    // the user wants to put it in their own code.
-    // yes, if the aforementioned issues are ignored then we could even avoid a LazyLock. but that
-    // would provide nearly no benefit and result in wasted memory for unused tags.
-    // having it be a vec is fine.
+    // yes, this *could* be a Box<[R]>, but there are cases in which the user
+    // may want to cheaply mutate this.
+    // yes, it could also be a [R; N] using a const generic, but that makes
+    // RegistryTag annoying if the user wants to put it in their own code.
+    // yes, if the aforementioned issues are ignored then we could even avoid a
+    // LazyLock. but that would provide nearly no benefit and result in wasted
+    // memory for unused tags. having it be a vec is fine.
     entries: Vec<R>,
 }
 impl<R: Registry + 'static> RegistryTag<R> {
@@ -38,8 +38,8 @@ impl<R: Registry + 'static> RegistryTag<R> {
     }
 
     fn find(&self, value: &R) -> Option<usize> {
-        // TODO: tune this number; when does binary search actually start making a
-        // difference?
+        // TODO: tune this number; when does binary search actually start making
+        // a difference?
         if self.entries.len() > 64 {
             self.binary_search_find(value)
         } else {
@@ -53,8 +53,8 @@ impl<R: Registry + 'static> RegistryTag<R> {
         self.entries.binary_search(value).ok()
     }
 
-    // this exists for convenience since we can't always do HashSet::from if it's a
-    // LazyLock
+    // this exists for convenience since we can't always do HashSet::from if
+    // it's a LazyLock
     pub fn into_hashset(&self) -> HashSet<R> {
         self.clone().into_iter().collect()
     }

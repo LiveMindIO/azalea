@@ -58,7 +58,8 @@ fn create_simulation_world(chunks: ChunkStorage) -> (App, Arc<RwLock<World>>) {
     }));
 
     let mut app = App::new();
-    // we don't use all the default azalea plugins because we don't need all of them
+    // we don't use all the default azalea plugins because we don't need all of
+    // them
     app.add_plugins((
         azalea_physics::PhysicsPlugin,
         azalea_entity::EntityPlugin,
@@ -105,7 +106,8 @@ fn create_simulation_player_complete_bundle(
             world_name,
         ),
         azalea_client::local_player::WorldHolder {
-            // the partial world is never actually used by the pathfinder, so we can leave it empty
+            // the partial world is never actually used by the pathfinder, so we
+            // can leave it empty
             partial: Arc::new(RwLock::new(PartialWorld::default())),
             shared: world.clone(),
         },

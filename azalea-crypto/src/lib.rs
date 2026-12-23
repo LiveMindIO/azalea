@@ -9,7 +9,7 @@ use aes::{
     cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit, inout::InOutBuf},
 };
 use rand::{TryRng, rngs::SysRng};
-use rsa::{Pkcs1v15Encrypt, RsaPublicKey, pkcs8::DecodePublicKey};
+use rsa::{Pkcs1v15Encrypt, PublicKey, pkcs8::DecodePublicKey};
 use sha1::{Digest, Sha1};
 
 #[cfg(feature = "signing")]
@@ -63,7 +63,7 @@ pub struct EncryptResult {
 pub fn encrypt(public_key: &[u8], challenge: &[u8]) -> Result<EncryptResult, String> {
     // Minecraft sends an X.509 SubjectPublicKeyInfo and requires PKCS#1 v1.5
     // encryption of the shared secret and challenge as separate messages.
-    let key = RsaPublicKey::from_public_key_der(public_key).map_err(|err| err.to_string())?;
+    let key = PublicKey::from_public_key_der(public_key).map_err(|err| err.to_string())?;
     let secret_key = generate_secret_key();
     let mut rng = rand::rng();
     let encrypted_public_key = key
@@ -107,9 +107,9 @@ mod tests {
 
     #[test]
     fn login_encryption_preserves_both_messages() {
-        use rsa::{RsaPrivateKey, pkcs8::EncodePublicKey};
+        use rsa::{PrivateKey, pkcs8::EncodePublicKey};
 
-        let server = RsaPrivateKey::new(&mut rand::rng(), 1024).unwrap();
+        let server = PrivateKey::new(&mut rand::rng(), 1024).unwrap();
         let der = server.to_public_key().to_public_key_der().unwrap();
         let challenge = [0, 1, 2, 255];
         let result = encrypt(der.as_bytes(), &challenge).unwrap();

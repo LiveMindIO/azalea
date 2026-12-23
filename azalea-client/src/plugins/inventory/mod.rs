@@ -88,11 +88,10 @@ impl InventorySyncState {
 
 impl Default for InventorySyncState {
     fn default() -> Self {
-        static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
         Self {
             authoritative_revision: 0,
             full_content_revision: 0,
-            menu_generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
+            menu_generation: next_generation(),
             player_state_id: 0,
             initialized_container_id: Some(0),
         }
@@ -126,7 +125,7 @@ fn handle_menu_opened_trigger(
     inventory.state_id = 0;
     inventory.quick_craft_status = QuickCraftStatusKind::Start;
     inventory.quick_craft_slots.clear();
-    sync_state.menu_generation = sync_state.menu_generation.wrapping_add(1);
+    sync_state.menu_generation = next_generation();
     sync_state.initialized_container_id = None;
 }
 
@@ -186,37 +185,16 @@ pub fn handle_client_side_close_container_trigger(
 ) {
     let (mut inventory, mut sync_state) = query.get_mut(event.entity).unwrap();
 
-    // copy the Player part of the container_menu to the inventory_menu
-    if let Some(inventory_menu) = inventory.container_menu.take() {
-        // this isn't the same as what vanilla does. i believe vanilla
-        // synchronizes the slots between inventoryMenu and
-        // containerMenu by just having the player slots point to the
-        // same ItemStack in memory, but emulating this in rust would
-        // require us to wrap our `ItemStack`s as `Arc<Mutex<ItemStack>>` which
-        // would have kinda terrible ergonomics.
-
-        // the simpler solution i chose to go with here is to only copy the
-        // player slots when the container is closed. this is perfectly
-        // fine for vanilla, but it might cause issues if a server
-        // modifies id 0 while we have a container open...
-
-        // if we do encounter this issue in the wild then the simplest solution
-        // would probably be to just add logic for updating the
-        // container_menu when the server tries to modify id 0 for slots
-        // within `inventory`. not implemented for now because i'm not
-        // sure if that's worth worrying about.
-
-        let new_inventory = inventory_menu.slots()[inventory_menu.player_slots_range()].to_vec();
-        let new_inventory = <[ItemStack; 36]>::try_from(new_inventory).unwrap();
-        *inventory.inventory_menu.as_player_mut().inventory = new_inventory;
+    if sync_state.is_initialized(inventory.id) {
+        inventory.sync_player_slots_from_container();
     }
-
+    inventory.container_menu = None;
     inventory.id = 0;
     inventory.container_menu_title = None;
     inventory.state_id = sync_state.player_state_id;
     inventory.quick_craft_status = QuickCraftStatusKind::Start;
     inventory.quick_craft_slots.clear();
-    sync_state.menu_generation = sync_state.menu_generation.wrapping_add(1);
+    sync_state.menu_generation = next_generation();
     sync_state.initialized_container_id = Some(0);
 }
 
@@ -481,6 +459,12 @@ pub fn ensure_has_sent_carried_item(
             slot: inventory.selected_hotbar_slot,
         });
     }
+}
+
+// Menu ids can be reused across sessions.
+fn next_generation() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 #[cfg(test)]

@@ -4,10 +4,9 @@
 //! for entity positions and block positions, respectively.
 
 use std::{
-    fmt,
+    fmt::{self, Display},
     hash::{Hash, Hasher},
-    io,
-    io::{Cursor, Write},
+    io::{self, Cursor, Write},
     ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Rem, Sub},
     str::FromStr,
 };
@@ -777,7 +776,8 @@ impl nohash_hasher::IsEnabled for ChunkSectionBlockPos {}
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[derive(Clone, Debug, PartialEq)]
 pub struct GlobalPos {
-    // this is actually a ResourceKey in Minecraft, but i don't think it matters?
+    // this is actually a ResourceKey in Minecraft, but i don't think it
+    // matters?
     pub dimension: Identifier,
     pub pos: BlockPos,
 }
@@ -919,16 +919,22 @@ impl From<Vec3> for ChunkBlockPos {
     }
 }
 
-impl fmt::Display for BlockPos {
+impl Display for BlockPos {
     /// Display a block position as `x y z`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} {} {}", self.x, self.y, self.z)
     }
 }
-impl fmt::Display for Vec3 {
+impl Display for Vec3 {
     /// Display a position as `x y z`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} {} {}", self.x, self.y, self.z)
+    }
+}
+impl Display for ChunkPos {
+    /// Display a chunk position as `x z`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}", self.x, self.z)
     }
 }
 

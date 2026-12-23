@@ -1,7 +1,4 @@
-use std::{
-    collections::{HashMap, HashSet},
-    sync::atomic::{AtomicU64, Ordering},
-};
+use std::collections::{HashMap, HashSet};
 
 use azalea_inventory::{ItemStack, ItemStackData};
 use azalea_protocol::{
@@ -146,7 +143,7 @@ impl RecipeBook {
         self.stonecutter_recipes = stonecutter_recipes;
         self.recipes.clear();
         self.highlighted.clear();
-        self.generation = self.generation.wrapping_add(1);
+        self.generation = super::next_generation();
         self.revision = self.revision.wrapping_add(1);
     }
 
@@ -158,7 +155,7 @@ impl RecipeBook {
         if replace {
             self.recipes.clear();
             self.highlighted.clear();
-            self.generation = self.generation.wrapping_add(1);
+            self.generation = super::next_generation();
         }
         for (entry, flags) in entries {
             if flags & 2 != 0 {
@@ -193,14 +190,13 @@ impl RecipeBook {
 
 impl Default for RecipeBook {
     fn default() -> Self {
-        static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
         Self {
             item_sets: HashMap::new(),
             stonecutter_recipes: Vec::new(),
             recipes: IndexMap::new(),
             highlighted: HashSet::new(),
             settings: RecipeBookSettings::default(),
-            generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
+            generation: super::next_generation(),
             revision: 0,
             ghost_revision: 0,
             ghost_recipe: None,

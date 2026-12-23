@@ -195,8 +195,8 @@ impl<'a, 'r> ser::Serializer for ChecksumSerializer<'a, 'r> {
     where
         T: ?Sized + Serialize,
     {
-        // we can't have custom handlers with serde's traits, so we use this silly hack
-        // to make serializing data-driven registries work
+        // we can't have custom handlers with serde's traits, so we use this
+        // silly hack to make serializing data-driven registries work
         if name.starts_with("minecraft:") {
             let value = self
                 .registries
@@ -378,7 +378,8 @@ pub struct ChecksumMapSerializer<'a, 'r> {
     // this is only written to at the end
     hasher: &'a mut Crc32cHasher,
     registries: &'r RegistryHolder,
-    // we have to keep track of the elements like this because they're sorted at the end
+    // we have to keep track of the elements like this because they're sorted at
+    // the end
     entries: Vec<(Checksum, Checksum)>,
 }
 impl<'a, 'r> ser::SerializeMap for ChecksumMapSerializer<'a, 'r> {

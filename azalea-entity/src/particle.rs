@@ -56,6 +56,9 @@ pub enum Particle {
     Infested,
     CherryLeaves,
     PaleOakLeaves,
+    RedPoplarLeaves,
+    OrangePoplarLeaves,
+    YellowPoplarLeaves,
     TintedLeaves,
     SculkSoul,
     SculkCharge(SculkChargeParticle),
@@ -146,8 +149,8 @@ impl From<ParticleKind> for Particle {
     /// If the particle has data attached (like block particles), then it's set
     /// to the default.
     fn from(kind: ParticleKind) -> Self {
-        // this is mostly just here so it fails to compile when a new particle is added
-        // to ParticleKind, since `Particle` has to be updated manually
+        // this is mostly just here so it fails to compile when a new particle
+        // is added to ParticleKind, since `Particle` has to be updated manually
         match kind {
             ParticleKind::AngryVillager => Self::AngryVillager,
             ParticleKind::Block => Self::Block(BlockParticle::default()),
@@ -276,6 +279,9 @@ impl From<ParticleKind> for Particle {
             ParticleKind::GeyserPoof => Self::GeyserPoof(GeyserBaseParticle::default()),
             ParticleKind::GeyserPlume => Self::GeyserPlume(GeyserParticle::default()),
             ParticleKind::SulfurCubeGoo => Self::SulfurCubeGoo,
+            ParticleKind::RedPoplarLeaves => Self::RedPoplarLeaves,
+            ParticleKind::OrangePoplarLeaves => Self::OrangePoplarLeaves,
+            ParticleKind::YellowPoplarLeaves => Self::YellowPoplarLeaves,
         }
     }
 }

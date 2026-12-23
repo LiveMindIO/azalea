@@ -398,6 +398,113 @@ mod tests {
 
     use super::*;
 
+    #[cfg(feature = "log")]
+    #[test]
+    fn craft_waits_for_placement_pickup_and_deposit_snapshots() {
+        use std::{mem, pin::pin, sync::Arc};
+
+        use azalea_client::{packet::game::GamePacketHandler, test_utils::prelude::*};
+        use azalea_protocol::{
+            common::recipe::{
+                ItemSlotDisplay, ItemStackSlotDisplay, RecipeDisplayData, RecipeDisplayId,
+                ShapelessCraftingRecipeDisplay, SlotDisplayData,
+            },
+            packets::{
+                ConnectionProtocol,
+                game::{
+                    ClientboundContainerSetContent, ClientboundRecipeBookAdd,
+                    ServerboundGamePacket,
+                    c_recipe_book_add::{Entry, RecipeDisplayEntry},
+                },
+            },
+        };
+        use azalea_registry::builtin::RecipeBookCategory;
+        use bevy_app::Plugin;
+        use futures::FutureExt;
+        use parking_lot::RwLock;
+
+        use crate::tick_broadcast::{TickBroadcast, TickBroadcastPlugin};
+
+        let mut sim = Simulation::new(ConnectionProtocol::Game);
+        TickBroadcastPlugin.build(&mut sim.app);
+        sim.receive_packet(default_login_packet());
+        sim.tick();
+        let result = ItemStack::new(ItemKind::OakPlanks, 4);
+        let display = |item| SlotDisplayData::Item(ItemSlotDisplay { item });
+        sim.receive_packet(ClientboundRecipeBookAdd {
+            entries: vec![Entry {
+                contents: RecipeDisplayEntry {
+                    id: RecipeDisplayId(300),
+                    display: RecipeDisplayData::Shapeless(ShapelessCraftingRecipeDisplay {
+                        ingredients: vec![display(ItemKind::OakLog)],
+                        result: SlotDisplayData::ItemStack(ItemStackSlotDisplay {
+                            stack: result.clone(),
+                        }),
+                        crafting_station: display(ItemKind::CraftingTable),
+                    }),
+                    group: None,
+                    category: RecipeBookCategory::CraftingBuildingBlocks,
+                    crafting_requirements: None,
+                },
+                flags: 0,
+            }],
+            replace: true,
+        });
+        sim.tick();
+        let sent = SentPackets::new(&mut sim);
+        let client = Client::new(
+            sim.entity,
+            Arc::new(RwLock::new(mem::take(sim.app.world_mut()))),
+        );
+        let menu = client.get_inventory().unwrap();
+        let recipe = client.recipe_for(ItemKind::OakPlanks).unwrap().unwrap();
+        let mut craft = pin!(client.craft_with_timeout_ticks(&menu, &recipe, Some(3)));
+        assert!(craft.as_mut().now_or_never().is_none());
+        client.ecs.write().flush();
+        sent.expect("place", |p| {
+            matches!(p, ServerboundGamePacket::PlaceRecipe(_))
+        });
+        sent.expect("resync", |p| {
+            matches!(p, ServerboundGamePacket::ContainerClick(_))
+        });
+
+        let snapshot = |state_id, items, carried_item| {
+            let mut ecs = client.ecs.write();
+            GamePacketHandler {
+                ecs: &mut ecs,
+                player: client.entity,
+            }
+            .container_set_content(&ClientboundContainerSetContent {
+                container_id: 0,
+                state_id,
+                items,
+                carried_item,
+            });
+            ecs.resource::<TickBroadcast>().send(()).unwrap();
+        };
+        let mut placed = vec![ItemStack::Empty; 46];
+        placed[0] = result.clone();
+        placed[1] = ItemStack::new(ItemKind::OakLog, 1);
+        snapshot(1, placed, ItemStack::Empty);
+        assert!(craft.as_mut().now_or_never().is_none());
+        client.ecs.write().flush();
+        sent.expect(
+            "pickup",
+            |p| matches!(p, ServerboundGamePacket::ContainerClick(c) if c.slot_num == 0),
+        );
+        snapshot(2, vec![ItemStack::Empty; 46], result.clone());
+        assert!(craft.as_mut().now_or_never().is_none());
+        client.ecs.write().flush();
+        sent.expect(
+            "deposit",
+            |p| matches!(p, ServerboundGamePacket::ContainerClick(c) if c.slot_num == 9),
+        );
+        let mut stored = vec![ItemStack::Empty; 46];
+        stored[9] = result.clone();
+        snapshot(3, stored, ItemStack::Empty);
+        assert_eq!(craft.now_or_never().unwrap().unwrap().result, result);
+    }
+
     #[test]
     fn result_capacity_can_span_multiple_stacks() {
         let slots = [
