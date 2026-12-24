@@ -12,6 +12,7 @@ use azalea_inventory::{
 use azalea_registry::builtin::ItemKind;
 use bevy_ecs::prelude::Component;
 use thiserror::Error;
+use tokio::sync::broadcast::{Receiver, error::RecvError};
 
 use crate::{
     Client,
@@ -144,6 +145,9 @@ impl Client {
         if initial.result == expected {
             return Err(CraftError::PreexistingResult);
         }
+        if timeout_ticks == Some(0) {
+            return Err(CraftError::Timeout);
+        }
         let mut ticks = self.get_tick_broadcaster();
 
         self.place_recipe(container, recipe, false)?;
@@ -158,15 +162,9 @@ impl Client {
             .into(),
         });
 
-        let mut elapsed_ticks = 0;
+        let mut remaining = timeout_ticks;
         let placed = loop {
-            if ticks.recv().await.is_err() {
-                return Err(CraftError::Interrupted);
-            }
-            elapsed_ticks += 1;
-            if timeout_ticks.is_some_and(|timeout| elapsed_ticks > timeout) {
-                return Err(CraftError::Timeout);
-            }
+            next_craft_tick(&mut ticks, &mut remaining).await?;
             let current =
                 self.craft_snapshot(container.id(), container.generation(), recipe, &expected)?;
             if current.ghost_revision > initial.ghost_revision
@@ -177,18 +175,18 @@ impl Client {
                 return Err(CraftError::MissingIngredients);
             }
             if current.full_content_revision > initial.full_content_revision {
-                if current.result == expected {
+                if current.result == expected && current.carried.is_empty() {
                     break current;
                 }
                 return Err(CraftError::Rejected);
-            }
-            if timeout_ticks.is_some_and(|timeout| elapsed_ticks >= timeout) {
-                return Err(CraftError::Timeout);
             }
         };
 
         if !placed.can_fit_result {
             return Err(CraftError::InventoryFull);
+        }
+        if remaining == Some(0) {
+            return Err(CraftError::Timeout);
         }
 
         self.ecs.write().trigger(ConfirmedContainerClickEvent {
@@ -199,13 +197,7 @@ impl Client {
         });
 
         let mut current = loop {
-            if ticks.recv().await.is_err() {
-                return Err(CraftError::Interrupted);
-            }
-            elapsed_ticks += 1;
-            if timeout_ticks.is_some_and(|timeout| elapsed_ticks > timeout) {
-                return Err(CraftError::Timeout);
-            }
+            next_craft_tick(&mut ticks, &mut remaining).await?;
             let current =
                 self.craft_snapshot(container.id(), container.generation(), recipe, &expected)?;
             if current.full_content_revision > placed.full_content_revision {
@@ -214,12 +206,12 @@ impl Client {
                 }
                 return Err(CraftError::Rejected);
             }
-            if timeout_ticks.is_some_and(|timeout| elapsed_ticks >= timeout) {
-                return Err(CraftError::Timeout);
-            }
         };
 
         while current.carried.is_present() {
+            if remaining == Some(0) {
+                return Err(CraftError::Timeout);
+            }
             let Some(destination) = current.destination else {
                 return Err(CraftError::InventoryFull);
             };
@@ -234,23 +226,14 @@ impl Client {
             });
             let previous = current;
             loop {
-                if ticks.recv().await.is_err() {
-                    return Err(CraftError::Interrupted);
-                }
-                elapsed_ticks += 1;
-                if timeout_ticks.is_some_and(|timeout| elapsed_ticks > timeout) {
-                    return Err(CraftError::Timeout);
-                }
+                next_craft_tick(&mut ticks, &mut remaining).await?;
                 current =
                     self.craft_snapshot(container.id(), container.generation(), recipe, &expected)?;
                 if current.full_content_revision > previous.full_content_revision {
-                    if current.carried.count() < previous.carried.count() {
+                    if current.confirms_deposit(&previous, destination) {
                         break;
                     }
                     return Err(CraftError::Rejected);
-                }
-                if timeout_ticks.is_some_and(|timeout| elapsed_ticks >= timeout) {
-                    return Err(CraftError::Timeout);
                 }
             }
         }
@@ -292,15 +275,13 @@ impl Client {
                     _ => return Err(CraftError::WrongMenu),
                 }
 
-                let player_slots = &inventory.menu().slots()[inventory.menu().player_slots_range()];
-                let can_fit_result = can_fit(player_slots, expected);
+                let slots = inventory.menu().slots();
+                let can_fit_result =
+                    can_fit(&slots[inventory.menu().player_slots_range()], expected);
 
                 Ok(CraftSnapshot {
-                    result: inventory
-                        .menu()
-                        .slot(0)
-                        .cloned()
-                        .unwrap_or(ItemStack::Empty),
+                    result: slots.first().cloned().unwrap_or(ItemStack::Empty),
+                    slots,
                     carried: inventory.carried.clone(),
                     destination: destination_slot(inventory.menu(), &inventory.carried),
                     can_fit_result,
@@ -328,6 +309,31 @@ impl Client {
     }
 }
 
+// Ticks wake the reader; only server inventory revisions confirm clicks.
+// Charge skipped ticks, then consume the retained wakeup before reading state.
+async fn next_craft_tick(
+    ticks: &mut Receiver<()>,
+    remaining: &mut Option<usize>,
+) -> Result<(), CraftError> {
+    loop {
+        if *remaining == Some(0) {
+            return Err(CraftError::Timeout);
+        }
+        let skipped = match ticks.recv().await {
+            Ok(()) => None,
+            Err(RecvError::Lagged(n)) => Some(n),
+            Err(RecvError::Closed) => return Err(CraftError::Interrupted),
+        };
+        if let Some(budget) = remaining {
+            let elapsed = usize::try_from(skipped.unwrap_or(1)).map_err(|_| CraftError::Timeout)?;
+            *budget = budget.checked_sub(elapsed).ok_or(CraftError::Timeout)?;
+        }
+        if skipped.is_none() {
+            return Ok(());
+        }
+    }
+}
+
 #[derive(Component)]
 struct CraftOperationState {
     active: bool,
@@ -351,6 +357,7 @@ impl Drop for CraftGuard {
 }
 
 struct CraftSnapshot {
+    slots: Vec<ItemStack>,
     result: ItemStack,
     carried: ItemStack,
     destination: Option<usize>,
@@ -358,6 +365,25 @@ struct CraftSnapshot {
     full_content_revision: u64,
     ghost_revision: u64,
     ghost_recipe: Option<GhostRecipe>,
+}
+
+impl CraftSnapshot {
+    fn confirms_deposit(&self, previous: &Self, destination: usize) -> bool {
+        let Some(result) = previous.carried.as_present() else {
+            return false;
+        };
+        let Some(stored) = self.slots.get(destination).and_then(ItemStack::as_present) else {
+            return false;
+        };
+        let moved = i64::from(result.count) - i64::from(self.carried.count());
+        moved > 0
+            && stored.is_same_item_and_components(result)
+            && i64::from(stored.count) - i64::from(previous.slots[destination].count()) == moved
+            && self
+                .carried
+                .as_present()
+                .is_none_or(|rest| rest.is_same_item_and_components(result))
+    }
 }
 
 fn can_fit(slots: &[ItemStack], expected: &ItemStack) -> bool {
@@ -398,9 +424,38 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn tick_lag_spends_budget_but_closure_interrupts() {
+        use futures::FutureExt;
+        let (tx, mut ticks) = tokio::sync::broadcast::channel(1);
+        for _ in 0..3 {
+            tx.send(()).unwrap();
+        }
+        assert!(matches!(
+            next_craft_tick(&mut ticks, &mut Some(2)).now_or_never(),
+            Some(Err(CraftError::Timeout))
+        ));
+        let mut ticks = tx.subscribe();
+        drop(tx);
+        assert!(matches!(
+            next_craft_tick(&mut ticks, &mut None).now_or_never(),
+            Some(Err(CraftError::Interrupted))
+        ));
+    }
+
     #[cfg(feature = "log")]
     #[test]
     fn craft_waits_for_placement_pickup_and_deposit_snapshots() {
+        simulate_craft(1, true).unwrap();
+        simulate_craft(3, true).unwrap();
+        assert!(matches!(
+            simulate_craft(3, false),
+            Err(CraftError::Rejected)
+        ));
+    }
+
+    #[cfg(feature = "log")]
+    fn simulate_craft(burst: usize, deposited: bool) -> Result<(), CraftError> {
         use std::{mem, pin::pin, sync::Arc};
 
         use azalea_client::{packet::game::GamePacketHandler, test_utils::prelude::*};
@@ -419,6 +474,7 @@ mod tests {
             },
         };
         use azalea_registry::builtin::RecipeBookCategory;
+        use azalea_world::{WorldName, Worlds};
         use bevy_app::Plugin;
         use futures::FutureExt;
         use parking_lot::RwLock;
@@ -429,6 +485,15 @@ mod tests {
         TickBroadcastPlugin.build(&mut sim.app);
         sim.receive_packet(default_login_packet());
         sim.tick();
+        // Click serialization needs a world even when strict_registry rejects
+        // the simulation's minimal dimension fixture.
+        let name = sim.component::<WorldName>();
+        let _world = sim.app.world_mut().resource_mut::<Worlds>().get_or_insert(
+            name,
+            384,
+            -64,
+            &Default::default(),
+        );
         let result = ItemStack::new(ItemKind::OakPlanks, 4);
         let display = |item| SlotDisplayData::Item(ItemSlotDisplay { item });
         sim.receive_packet(ClientboundRecipeBookAdd {
@@ -458,7 +523,7 @@ mod tests {
         );
         let menu = client.get_inventory().unwrap();
         let recipe = client.recipe_for(ItemKind::OakPlanks).unwrap().unwrap();
-        let mut craft = pin!(client.craft_with_timeout_ticks(&menu, &recipe, Some(3)));
+        let mut craft = pin!(client.craft_with_timeout_ticks(&menu, &recipe, Some(5 * burst)));
         assert!(craft.as_mut().now_or_never().is_none());
         client.ecs.write().flush();
         sent.expect("place", |p| {
@@ -468,6 +533,20 @@ mod tests {
             matches!(p, ServerboundGamePacket::ContainerClick(_))
         });
 
+        let wake = || {
+            for _ in 0..burst {
+                client
+                    .ecs
+                    .read()
+                    .resource::<TickBroadcast>()
+                    .send(())
+                    .unwrap();
+            }
+        };
+        // A wakeup without new inventory evidence must not repeat placement.
+        wake();
+        assert!(craft.as_mut().now_or_never().is_none());
+        sent.expect_empty();
         let snapshot = |state_id, items, carried_item| {
             let mut ecs = client.ecs.write();
             GamePacketHandler {
@@ -480,7 +559,8 @@ mod tests {
                 items,
                 carried_item,
             });
-            ecs.resource::<TickBroadcast>().send(()).unwrap();
+            drop(ecs);
+            wake();
         };
         let mut placed = vec![ItemStack::Empty; 46];
         placed[0] = result.clone();
@@ -492,17 +572,33 @@ mod tests {
             "pickup",
             |p| matches!(p, ServerboundGamePacket::ContainerClick(c) if c.slot_num == 0),
         );
-        snapshot(2, vec![ItemStack::Empty; 46], result.clone());
+        let mut stored = vec![ItemStack::Empty; 46];
+        stored[9] = ItemStack::new(ItemKind::OakPlanks, 62);
+        snapshot(2, stored.clone(), result.clone());
         assert!(craft.as_mut().now_or_never().is_none());
         client.ecs.write().flush();
         sent.expect(
             "deposit",
             |p| matches!(p, ServerboundGamePacket::ContainerClick(c) if c.slot_num == 9),
         );
-        let mut stored = vec![ItemStack::Empty; 46];
-        stored[9] = result.clone();
-        snapshot(3, stored, ItemStack::Empty);
-        assert_eq!(craft.now_or_never().unwrap().unwrap().result, result);
+        stored[9] = ItemStack::new(ItemKind::OakPlanks, 64);
+        // An unrelated pickup must not invalidate the partial deposit.
+        stored[11] = ItemStack::new(ItemKind::OakPlanks, 64);
+        snapshot(3, stored.clone(), ItemStack::new(ItemKind::OakPlanks, 2));
+        assert!(craft.as_mut().now_or_never().is_none());
+        client.ecs.write().flush();
+        sent.expect(
+            "remaining deposit",
+            |p| matches!(p, ServerboundGamePacket::ContainerClick(c) if c.slot_num == 10),
+        );
+        if deposited {
+            stored[10] = ItemStack::new(ItemKind::OakPlanks, 2);
+        }
+        snapshot(4, stored, ItemStack::Empty);
+        let outcome = craft.now_or_never().unwrap();
+        sent.expect_empty();
+        assert_eq!(outcome?.result, result);
+        Ok(())
     }
 
     #[test]
