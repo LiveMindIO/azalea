@@ -137,12 +137,13 @@ impl Client {
     ) -> Result<CraftOutcome, CraftError> {
         let _guard = self.acquire_craft_guard()?;
         let expected = recipe.result().ok_or(CraftError::UnsupportedRecipe)?;
-        let initial =
-            self.craft_snapshot(container.id(), container.generation(), recipe, &expected)?;
+        let snapshot =
+            || self.craft_snapshot(container.id(), container.generation(), recipe, &expected);
+        let initial = snapshot()?;
         if initial.carried.is_present() {
             return Err(CraftError::CursorOccupied);
         }
-        if initial.result == expected {
+        if initial.slots.first() == Some(&expected) {
             return Err(CraftError::PreexistingResult);
         }
         if timeout_ticks == Some(0) {
@@ -162,11 +163,10 @@ impl Client {
             .into(),
         });
 
-        let mut remaining = timeout_ticks;
+        let mut remaining = timeout_ticks.map(|ticks| ticks as u64);
         let placed = loop {
             next_craft_tick(&mut ticks, &mut remaining).await?;
-            let current =
-                self.craft_snapshot(container.id(), container.generation(), recipe, &expected)?;
+            let current = snapshot()?;
             if current.ghost_revision > initial.ghost_revision
                 && current.ghost_recipe.as_ref().is_some_and(|ghost| {
                     ghost.container_id == container.id() && ghost.recipe == *recipe.display()
@@ -175,7 +175,7 @@ impl Client {
                 return Err(CraftError::MissingIngredients);
             }
             if current.full_content_revision > initial.full_content_revision {
-                if current.result == expected && current.carried.is_empty() {
+                if current.slots.first() == Some(&expected) && current.carried.is_empty() {
                     break current;
                 }
                 return Err(CraftError::Rejected);
@@ -185,60 +185,43 @@ impl Client {
         if !placed.can_fit_result {
             return Err(CraftError::InventoryFull);
         }
-        if remaining == Some(0) {
-            return Err(CraftError::Timeout);
-        }
-
-        self.ecs.write().trigger(ConfirmedContainerClickEvent {
-            entity: self.entity,
-            window_id: container.id(),
-            menu_generation: container.generation(),
-            operation: PickupClick::Left { slot: Some(0) }.into(),
-        });
-
-        let mut current = loop {
-            next_craft_tick(&mut ticks, &mut remaining).await?;
-            let current =
-                self.craft_snapshot(container.id(), container.generation(), recipe, &expected)?;
-            if current.full_content_revision > placed.full_content_revision {
-                if current.carried == expected {
-                    break current;
-                }
-                return Err(CraftError::Rejected);
-            }
-        };
-
-        while current.carried.is_present() {
+        // Pick up the result, then deposit it one confirmed stack at a time.
+        let mut current = placed;
+        let mut slot = 0;
+        loop {
             if remaining == Some(0) {
                 return Err(CraftError::Timeout);
             }
-            let Some(destination) = current.destination else {
-                return Err(CraftError::InventoryFull);
-            };
             self.ecs.write().trigger(ConfirmedContainerClickEvent {
                 entity: self.entity,
                 window_id: container.id(),
                 menu_generation: container.generation(),
                 operation: PickupClick::Left {
-                    slot: Some(destination as u16),
+                    slot: Some(slot as u16),
                 }
                 .into(),
             });
             let previous = current;
             loop {
                 next_craft_tick(&mut ticks, &mut remaining).await?;
-                current =
-                    self.craft_snapshot(container.id(), container.generation(), recipe, &expected)?;
+                current = snapshot()?;
                 if current.full_content_revision > previous.full_content_revision {
-                    if current.confirms_deposit(&previous, destination) {
-                        break;
-                    }
-                    return Err(CraftError::Rejected);
+                    break;
                 }
             }
+            let confirmed = if slot == 0 {
+                current.carried == expected
+            } else {
+                current.confirms_deposit(&previous, slot)
+            };
+            if !confirmed {
+                return Err(CraftError::Rejected);
+            }
+            if current.carried.is_empty() {
+                return Ok(CraftOutcome { result: expected });
+            }
+            slot = current.destination.ok_or(CraftError::InventoryFull)?;
         }
-
-        Ok(CraftOutcome { result: expected })
     }
 
     fn craft_snapshot(
@@ -280,7 +263,6 @@ impl Client {
                     can_fit(&slots[inventory.menu().player_slots_range()], expected);
 
                 Ok(CraftSnapshot {
-                    result: slots.first().cloned().unwrap_or(ItemStack::Empty),
                     slots,
                     carried: inventory.carried.clone(),
                     destination: destination_slot(inventory.menu(), &inventory.carried),
@@ -313,22 +295,21 @@ impl Client {
 // Charge skipped ticks, then consume the retained wakeup before reading state.
 async fn next_craft_tick(
     ticks: &mut Receiver<()>,
-    remaining: &mut Option<usize>,
+    remaining: &mut Option<u64>,
 ) -> Result<(), CraftError> {
     loop {
         if *remaining == Some(0) {
             return Err(CraftError::Timeout);
         }
-        let skipped = match ticks.recv().await {
-            Ok(()) => None,
-            Err(RecvError::Lagged(n)) => Some(n),
+        let (elapsed, ready) = match ticks.recv().await {
+            Ok(()) => (1, true),
+            Err(RecvError::Lagged(n)) => (n, false),
             Err(RecvError::Closed) => return Err(CraftError::Interrupted),
         };
         if let Some(budget) = remaining {
-            let elapsed = usize::try_from(skipped.unwrap_or(1)).map_err(|_| CraftError::Timeout)?;
-            *budget = budget.checked_sub(elapsed).ok_or(CraftError::Timeout)?;
+            *budget = budget.saturating_sub(elapsed);
         }
-        if skipped.is_none() {
+        if ready {
             return Ok(());
         }
     }
@@ -358,7 +339,6 @@ impl Drop for CraftGuard {
 
 struct CraftSnapshot {
     slots: Vec<ItemStack>,
-    result: ItemStack,
     carried: ItemStack,
     destination: Option<usize>,
     can_fit_result: bool,
